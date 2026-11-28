@@ -45,7 +45,7 @@
   },
   "copy": {
     "description": "备份当前对话",
-    "hint": "管理员输入 copy_chat confirm 后，把当前对话另存为“原标题_backup”，然后继续在原对话中。",
+    "hint": "管理员输入备份指令名（默认 copy_chat）和确认词（默认 confirm）后，把当前对话另存为“原标题_backup”，然后继续在原对话中。",
     "type": "object",
     "items": {
       "copy_command_name": {
@@ -91,6 +91,45 @@
       }
     }
   },
+  "compression": {
+    "description": "上下文压缩",
+    "hint": "手动触发压缩时先总结历史；总结在后台运行，刷新页面不会丢失，可在“进行中的任务”里继续。确认清除时才备份并替换聊天记录。",
+    "type": "object",
+    "items": {
+      "source": {
+        "description": "压缩配置来源",
+        "hint": "跟随配置文件：读取当前会话配置文件的压缩策略、模型、提示词和保留比例；自定义：使用下面的模型和提示词。",
+        "type": "string",
+        "default": "bot",
+        "options": ["bot", "custom"],
+        "labels": ["跟随配置文件", "自定义"]
+      },
+      "provider_id": {
+        "description": "总结用模型（仅自定义）",
+        "hint": "留空表示使用当前会话的模型。",
+        "type": "string",
+        "default": "",
+        "_special": "select_provider"
+      },
+      "prompt": {
+        "description": "压缩用提示词（仅自定义）",
+        "hint": "作为总结请求的系统提示词；对话历史会作为用户输入传入。",
+        "type": "text",
+        "default": "请把下面的对话压缩成一份简洁、信息完整的记忆摘要，用于之后继续对话。保留关键事实、结论、用户偏好、约定、未完成事项和重要上下文；不要编造对话中没有的信息；只输出摘要正文，尽量控制在 800 字以内。"
+      },
+      "keep_ratio": {
+        "description": "保留最近上下文比例（仅自定义）",
+        "hint": "0 表示全部总结并清除；0.15 表示保留最近 15% 的原始上下文。",
+        "type": "float",
+        "default": 0,
+        "slider": {
+          "min": 0,
+          "max": 0.3,
+          "step": 0.05
+        }
+      }
+    }
+  },
   "webui": {
     "description": "WebUI 缓存与刷新",
     "hint": "缓存对话列表，减少进入视图时的等待时间。",
@@ -131,12 +170,6 @@
     "hint": "刷新与备份结果由插件直接回复，不会调用模型。",
     "type": "object",
     "items": {
-      "strip_trailing_period": {
-        "description": "去掉回复末尾句号",
-        "hint": "默认开启。开启后发送给用户的话末尾的“。”会自动去掉。",
-        "type": "bool",
-        "default": true
-      },
       "reply_confirm_required": {
         "description": "缺少确认词时的提示",
         "hint": "默认：请添加confirm确认",
@@ -164,6 +197,11 @@
         "description": "删除对话成功提示",
         "type": "string",
         "default": "对话已删除"
+      },
+      "reply_compress_success": {
+        "description": "压缩上下文成功提示",
+        "type": "string",
+        "default": "上下文已压缩，聊天记录已替换为摘要"
       }
     }
   },

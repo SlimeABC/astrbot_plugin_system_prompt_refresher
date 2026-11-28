@@ -18,6 +18,8 @@
         </div>
       </header>
 
+      <p id="status" class="status" role="status"></p>
+
       <div class="layout">
         <aside class="filters" aria-label="筛选">
           <div class="filter-group">
@@ -63,10 +65,18 @@
 
         <main class="list-panel">
           <div class="list-header">
-            <div>
+            <div class="list-heading">
               <h2 id="list-title">对话</h2>
               <p id="list-count" class="muted"></p>
               <p id="list-hint" class="muted list-hint"></p>
+              <button
+                type="button"
+                id="bulk-summarize"
+                class="bulk-summarize"
+                hidden
+              >
+                合并压缩
+              </button>
             </div>
             <label class="switch">
               <input id="group" type="checkbox" />
@@ -76,8 +86,14 @@
           </div>
 
           <section id="stats" class="stats" aria-live="polite"></section>
+          <section id="tasks" class="tasks" aria-live="polite" hidden>
+            <div class="tasks-head">
+              <h2 id="tasks-title" class="tasks-title">进行中的任务</h2>
+              <span id="tasks-count" class="muted"></span>
+            </div>
+            <div id="task-list" class="task-list"></div>
+          </section>
           <main id="list" class="list"></main>
-          <p id="status" class="status" role="status"></p>
         </main>
       </div>
     </div>
@@ -103,6 +119,7 @@
             rows="8"
             spellcheck="false"
           ></textarea>
+          <p id="confirm-field-hint" class="confirm-field-hint" hidden></p>
         </div>
         <div id="confirm-input-field" class="confirm-field" hidden>
           <label
@@ -119,9 +136,43 @@
             spellcheck="false"
           />
         </div>
+        <div id="confirm-select-field" class="confirm-field" hidden>
+          <label
+            id="confirm-select-label"
+            class="confirm-field-label"
+            for="confirm-select"
+          ></label>
+          <select id="confirm-select" class="confirm-input"></select>
+        </div>
+        <div id="confirm-ratio-field" class="confirm-field" hidden>
+          <label
+            id="confirm-ratio-label"
+            class="confirm-field-label"
+            for="confirm-ratio"
+          ></label>
+          <div class="confirm-ratio-row">
+            <input
+              id="confirm-ratio"
+              class="confirm-ratio"
+              type="range"
+              min="0"
+              max="0.3"
+              step="0.05"
+              value="0"
+            />
+            <span id="confirm-ratio-value" class="confirm-ratio-value"></span>
+          </div>
+          <p id="confirm-ratio-hint" class="confirm-field-hint"></p>
+        </div>
         <div class="confirm-actions">
+          <button type="button" id="confirm-reset" class="confirm-reset" hidden>
+            恢复默认
+          </button>
           <button type="button" id="confirm-cancel" class="confirm-cancel">
             取消
+          </button>
+          <button type="button" id="confirm-save" class="confirm-save" hidden>
+            保存
           </button>
           <button type="button" id="confirm-ok" class="confirm-ok">确认</button>
         </div>

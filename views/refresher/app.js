@@ -23,10 +23,15 @@ const els = {
   direction: document.getElementById("direction"),
   group: document.getElementById("group"),
   groupLabel: document.getElementById("group-label"),
+  bulkSummarize: document.getElementById("bulk-summarize"),
   listTitle: document.getElementById("list-title"),
   listCount: document.getElementById("list-count"),
   listHint: document.getElementById("list-hint"),
   stats: document.getElementById("stats"),
+  tasks: document.getElementById("tasks"),
+  tasksTitle: document.getElementById("tasks-title"),
+  tasksCount: document.getElementById("tasks-count"),
+  taskList: document.getElementById("task-list"),
   list: document.getElementById("list"),
   status: document.getElementById("status"),
   confirmDialog: document.getElementById("confirm-dialog"),
@@ -34,11 +39,22 @@ const els = {
   confirmMessage: document.getElementById("confirm-message"),
   confirmField: document.getElementById("confirm-field"),
   confirmFieldLabel: document.getElementById("confirm-field-label"),
+  confirmFieldHint: document.getElementById("confirm-field-hint"),
   confirmTextarea: document.getElementById("confirm-textarea"),
   confirmInputField: document.getElementById("confirm-input-field"),
   confirmInputLabel: document.getElementById("confirm-input-label"),
   confirmInput: document.getElementById("confirm-input"),
+  confirmSelectField: document.getElementById("confirm-select-field"),
+  confirmSelectLabel: document.getElementById("confirm-select-label"),
+  confirmSelect: document.getElementById("confirm-select"),
+  confirmRatioField: document.getElementById("confirm-ratio-field"),
+  confirmRatioLabel: document.getElementById("confirm-ratio-label"),
+  confirmRatio: document.getElementById("confirm-ratio"),
+  confirmRatioValue: document.getElementById("confirm-ratio-value"),
+  confirmRatioHint: document.getElementById("confirm-ratio-hint"),
   confirmCancel: document.getElementById("confirm-cancel"),
+  confirmSave: document.getElementById("confirm-save"),
+  confirmReset: document.getElementById("confirm-reset"),
   confirmOk: document.getElementById("confirm-ok"),
 };
 
@@ -65,9 +81,17 @@ const state = {
   direction: "desc",
   groupBySession: false,
   expandedGroups: new Set(),
+  selected: new Set(),
+  listSignature: "",
+  listAnimated: false,
+  tasksSignature: "",
   loading: false,
   busy: false,
   refreshTimer: null,
+  tasks: [],
+  tasksMeta: { active: 0 },
+  startedTasks: new Set(),
+  taskTimer: null,
   autoRefresh: { enabled: true, intervalMinutes: 60 },
 };
 
@@ -264,6 +288,9 @@ function renderLabels() {
   els.typesLabel.textContent = t("types_label", "对话类型");
   els.sortLabel.textContent = t("sort_label", "排序");
   els.listTitle.textContent = t("list_title", "对话");
+  if (els.tasksTitle) {
+    els.tasksTitle.textContent = t("tasks_title", "进行中的任务");
+  }
   if (els.listHint) {
     els.listHint.textContent = t(
       "list_hint",
@@ -356,6 +383,683 @@ function renderStats() {
         )}</span></div>`,
     )
     .join("");
+}
+
+function taskStatusLabel(task) {
+  switch (task?.status) {
+    case "running":
+      return t("task_running", "正在总结…");
+    case "done":
+      return t("task_done", "摘要已生成");
+    case "error":
+      return t("task_error", "总结失败");
+    case "interrupted":
+      return t("task_interrupted", "已中断");
+    case "cancelled":
+      return t("task_cancelled", "已取消");
+    default:
+      return String(task?.status || "");
+  }
+}
+
+function taskBadgeClass(status) {
+  if (status === "running") {
+    return "badge-accent";
+  }
+  if (status === "done") {
+    return "badge-ok";
+  }
+  if (status === "error" || status === "interrupted") {
+    return "badge-warn";
+  }
+  return "";
+}
+
+function keepsFromRatio(task, ratio) {
+  const total = Number(task?.messages) || 0;
+  const value = Number(ratio) || 0;
+  if (value <= 0 || total <= 2) {
+    return 0;
+  }
+  let keepCount = Math.max(2, Math.ceil(total * value));
+  keepCount = Math.min(keepCount, total - 1);
+  return Math.max(0, keepCount);
+}
+
+function renderTask(task) {
+  const title = conversationTitle({ title: task.title, cid: task.cid });
+  const actions = [];
+  if (task.status === "running") {
+    actions.push(
+      `<button type="button" data-task-action="cancel">${escapeHtml(
+        t("task_cancel", "取消"),
+      )}</button>`,
+    );
+  }
+  if (task.status === "done") {
+    actions.push(
+      `<button type="button" data-task-action="edit">${escapeHtml(
+        t("task_edit", "编辑摘要"),
+      )}</button>`,
+    );
+    actions.push(
+      `<button type="button" class="is-primary" data-task-action="apply">${escapeHtml(
+        t("task_apply", "应用压缩"),
+      )}</button>`,
+    );
+    actions.push(
+      `<button type="button" data-task-action="cancel">${escapeHtml(
+        t("task_cancel", "取消"),
+      )}</button>`,
+    );
+  }
+  if (
+    task.status === "error" ||
+    task.status === "interrupted" ||
+    task.status === "cancelled"
+  ) {
+    actions.push(
+      `<button type="button" data-task-action="retry">${escapeHtml(
+        t("task_retry", "重试"),
+      )}</button>`,
+    );
+    actions.push(
+      `<button type="button" data-task-action="cancel">${escapeHtml(
+        t("task_cancel", "取消"),
+      )}</button>`,
+    );
+  }
+
+  const metaParts = [
+    tFormat("messages", "%s 条消息", fmtNumber(task.messages)),
+    tFormat("chars", "%s 字符", fmtNumber(task.chars)),
+  ];
+  if (task.summary_chars > 0) {
+    metaParts.push(
+      tFormat(
+        "task_summary_chars",
+        "摘要 %s 字符",
+        fmtNumber(task.summary_chars),
+      ),
+    );
+  }
+  if (task.merged && Number(task.source_count) > 0) {
+    metaParts.push(
+      tFormat("task_merged", "合并 %s 个对话", fmtNumber(task.source_count)),
+    );
+  }
+  const totalTokens = Number(task.tokens?.total_tokens) || 0;
+  if (totalTokens > 0) {
+    metaParts.push(
+      task.tokens?.estimated
+        ? tFormat(
+            "task_tokens_estimated",
+            "约 %s tokens",
+            fmtNumber(totalTokens),
+          )
+        : tFormat("task_tokens", "%s tokens", fmtNumber(totalTokens)),
+    );
+  }
+  metaParts.push(fmtRelative(task.finished_at || task.created_at));
+
+  const error = task.error
+    ? `<div class="task-error">${escapeHtml(task.error)}</div>`
+    : "";
+
+  return `<article class="task" data-task-id="${escapeHtml(task.id)}">
+  <div class="task-main">
+    <div class="task-title-row">
+      <span class="task-title" title="${escapeHtml(title)}">${escapeHtml(
+        title,
+      )}</span>
+      <span class="badge ${taskBadgeClass(task.status)}">${escapeHtml(
+        taskStatusLabel(task),
+      )}</span>
+    </div>
+    <div class="task-meta">${escapeHtml(metaParts.join(" · "))}</div>
+    ${error}
+  </div>
+  <div class="task-actions">${actions.join("")}</div>
+</article>`;
+}
+
+function renderTasks() {
+  const tasks = Array.isArray(state.tasks) ? state.tasks : [];
+  if (!els.tasks || !els.taskList) {
+    return;
+  }
+  // 任务数据没有变化时跳过重建，避免轮询导致闪烁与重排。
+  const signature = JSON.stringify(tasks) + `|${state.tasksMeta.active}`;
+  if (signature === state.tasksSignature) {
+    return;
+  }
+  state.tasksSignature = signature;
+  els.tasks.hidden = tasks.length === 0;
+  if (!tasks.length) {
+    els.taskList.innerHTML = "";
+    return;
+  }
+  const active = Number(state.tasksMeta.active) || 0;
+  els.tasksTitle.textContent = t("tasks_title", "进行中的任务");
+  els.tasksCount.textContent = tFormat(
+    "tasks_count_no_limit",
+    "%s 个进行中",
+    fmtNumber(active),
+  );
+  els.taskList.innerHTML = tasks.map(renderTask).join("");
+}
+
+function scheduleTaskPoll() {
+  if (state.taskTimer) {
+    clearTimeout(state.taskTimer);
+    state.taskTimer = null;
+  }
+  const hasRunning = state.tasks.some((task) => task.status === "running");
+  const delay = hasRunning ? 2500 : 20000;
+  state.taskTimer = setTimeout(() => {
+    state.taskTimer = null;
+    if (document.hidden) {
+      scheduleTaskPoll();
+      return;
+    }
+    loadTasks({ silent: true });
+  }, delay);
+}
+
+async function confirmTaskCancel(task) {
+  const dialog = els.confirmDialog;
+  const title = t("confirm_title_task_cancel", "取消压缩任务");
+  const running = task.status === "running";
+  const message = running
+    ? tFormat(
+        "confirm_message_task_cancel_running",
+        "将中断“%s”正在进行的总结并移除该任务，已生成的部分结果不会保留",
+        conversationTitle({ title: task.title, cid: task.cid }),
+      )
+    : tFormat(
+        "confirm_message_task_cancel",
+        "将移除“%s”的压缩任务，已保存的摘要草稿也会一起丢弃",
+        conversationTitle({ title: task.title, cid: task.cid }),
+      );
+  if (!dialog || typeof dialog.showModal !== "function") {
+    return Boolean(window.confirm(`${title}\n\n${message}`));
+  }
+  els.confirmTitle.textContent = title;
+  els.confirmMessage.textContent = message;
+  els.confirmCancel.hidden = false;
+  els.confirmCancel.textContent = t("confirm_cancel", "取消");
+  els.confirmOk.textContent = t("confirm_ok_task_cancel", "确认取消任务");
+  els.confirmOk.classList.add("is-danger");
+  els.confirmField.hidden = true;
+  if (els.confirmFieldHint) {
+    els.confirmFieldHint.hidden = true;
+    els.confirmFieldHint.textContent = "";
+    els.confirmFieldHint.removeAttribute("title");
+  }
+  els.confirmTextarea.value = "";
+  els.confirmInputField.hidden = true;
+  els.confirmInput.value = "";
+  if (els.confirmSelectField) {
+    els.confirmSelectField.hidden = true;
+  }
+  if (els.confirmRatioField) {
+    els.confirmRatioField.hidden = true;
+  }
+  if (els.confirmSave) {
+    els.confirmSave.hidden = true;
+  }
+  if (els.confirmReset) {
+    els.confirmReset.hidden = true;
+    els.confirmReset.onclick = null;
+  }
+  dialog.returnValue = "";
+
+  return new Promise((resolve) => {
+    dialog.onclose = () => {
+      dialog.onclose = null;
+      els.confirmOk.classList.remove("is-danger");
+      resolve(dialog.returnValue === "confirm");
+    };
+    els.confirmCancel.onclick = () => {
+      dialog.returnValue = "cancel";
+      dialog.close("cancel");
+    };
+    els.confirmOk.onclick = () => {
+      dialog.returnValue = "confirm";
+      dialog.close("confirm");
+    };
+    dialog.showModal();
+  });
+}
+
+async function taskSummaryDialog(task, options = {}) {
+  const dialog = els.confirmDialog;
+  const applyMode = options.mode === "apply";
+  const title = applyMode
+    ? t("task_apply_title", "应用压缩")
+    : t("task_edit_title", "编辑压缩摘要");
+  const message = applyMode
+    ? t(
+        "task_apply_message",
+        "确认参数后会自动备份该对话，再清除聊天记录并写入摘要；摘要可以在下面继续修改",
+      )
+    : t(
+        "task_edit_message",
+        "修改后的摘要会保存到这个压缩任务里，之后随时可以继续编辑或应用",
+      );
+  const defaultRatio = Number.isFinite(Number(task?.keep_ratio))
+    ? Number(task.keep_ratio)
+    : 0;
+  const configRatio = Number.isFinite(Number(task?.default_keep_ratio))
+    ? Number(task.default_keep_ratio)
+    : defaultRatio;
+  const targetKey = `${task?.umo || ""}|${task?.cid || ""}`;
+  const targetItems = Array.isArray(state.items) ? [...state.items] : [];
+  for (const src of task?.sources || []) {
+    if (
+      !targetItems.some(
+        (item) => item.umo === src.umo && item.cid === src.cid,
+      )
+    ) {
+      targetItems.push({
+        umo: src.umo,
+        cid: src.cid,
+        title: src.title,
+        messages: 0,
+      });
+    }
+  }
+  const findTargetItem = (key) => {
+    const found = targetItems.find(
+      (item) => `${item.umo}|${item.cid}` === key,
+    );
+    return found || task;
+  };
+  let currentTarget = findTargetItem(targetKey);
+
+  if (!dialog || typeof dialog.showModal !== "function") {
+    const value = window.prompt(`${title}\n\n${message}`, task?.summary || "");
+    return {
+      confirmed: value !== null,
+      summary: value ?? "",
+      keepRatio: defaultRatio,
+      targetUmo: task?.umo || "",
+      targetCid: task?.cid || "",
+    };
+  }
+
+  els.confirmTitle.textContent = title;
+  els.confirmMessage.textContent = message;
+  els.confirmCancel.hidden = false;
+  els.confirmCancel.textContent = t("confirm_cancel", "取消");
+  els.confirmOk.textContent = applyMode
+    ? t("task_apply_ok", "备份并应用")
+    : t("task_edit_ok", "保存摘要");
+  els.confirmOk.classList.toggle("is-danger", applyMode);
+  els.confirmField.hidden = false;
+  els.confirmFieldLabel.textContent = t("summary_label", "压缩摘要");
+  els.confirmTextarea.value = task?.summary || "";
+  if (els.confirmFieldHint) {
+    els.confirmFieldHint.hidden = true;
+    els.confirmFieldHint.textContent = "";
+    els.confirmFieldHint.removeAttribute("title");
+  }
+  els.confirmInputField.hidden = true;
+  els.confirmInput.value = "";
+  if (applyMode && els.confirmSelectField) {
+    els.confirmSelectField.hidden = false;
+    els.confirmSelectLabel.textContent = t(
+      "apply_target_label",
+      "应用目标对话",
+    );
+    const options = targetItems.map((item) => {
+      const key = `${item.umo}|${item.cid}`;
+      return `<option value="${escapeHtml(key)}">${escapeHtml(
+        conversationTitle(item),
+      )}</option>`;
+    });
+    if (!targetItems.some((item) => `${item.umo}|${item.cid}` === targetKey)) {
+      options.unshift(
+        `<option value="${escapeHtml(targetKey)}">${escapeHtml(
+          conversationTitle(task),
+        )}</option>`,
+      );
+    }
+    els.confirmSelect.innerHTML = options.join("");
+    els.confirmSelect.value = targetKey;
+    els.confirmSelect.onchange = () => {
+      currentTarget = findTargetItem(els.confirmSelect.value);
+      updateRatioHint();
+    };
+  } else if (els.confirmSelectField) {
+    els.confirmSelectField.hidden = true;
+    els.confirmSelect.onchange = null;
+  }
+
+  const updateRatioHint = () => {
+    if (!els.confirmRatio) {
+      return;
+    }
+    const ratio = Number(els.confirmRatio.value) || 0;
+    const keepCount = keepsFromRatio(currentTarget, ratio);
+    if (els.confirmRatioValue) {
+      els.confirmRatioValue.textContent = `${Math.round(ratio * 100)}%`;
+    }
+    if (els.confirmRatioHint) {
+      els.confirmRatioHint.textContent =
+        keepCount > 0
+          ? tFormat(
+              "task_apply_ratio_kept",
+              "将保留最近 %s 条原始消息",
+              fmtNumber(keepCount),
+            )
+          : t("task_apply_ratio_cleared", "不保留原始消息，只写入摘要");
+    }
+  };
+
+  if (applyMode && els.confirmRatioField) {
+    els.confirmRatioField.hidden = false;
+    els.confirmRatioLabel.textContent = t(
+      "task_apply_ratio_label",
+      "保留最近上下文比例",
+    );
+    els.confirmRatio.value = String(defaultRatio);
+    updateRatioHint();
+  } else if (els.confirmRatioField) {
+    els.confirmRatioField.hidden = true;
+  }
+
+  if (els.confirmSave) {
+    els.confirmSave.hidden = !applyMode;
+    els.confirmSave.textContent = t("task_edit_ok", "保存摘要");
+    els.confirmSave.onclick = () => {
+      dialog.returnValue = "save";
+      dialog.close("save");
+    };
+  }
+
+  if (applyMode && els.confirmReset) {
+    els.confirmReset.hidden = false;
+    els.confirmReset.textContent = t(
+      "task_apply_reset",
+      "恢复配置文件默认参数",
+    );
+    els.confirmReset.onclick = () => {
+      if (els.confirmRatio) {
+        els.confirmRatio.value = String(configRatio);
+      }
+      updateRatioHint();
+    };
+  } else if (els.confirmReset) {
+    els.confirmReset.hidden = true;
+    els.confirmReset.onclick = null;
+  }
+  els.confirmRatio?.addEventListener("input", updateRatioHint);
+  dialog.returnValue = "";
+
+  return new Promise((resolve) => {
+    let armed = false;
+    let armTimer = null;
+    const resetArmed = () => {
+      armed = false;
+      if (armTimer) {
+        clearTimeout(armTimer);
+        armTimer = null;
+      }
+      els.confirmOk.textContent = applyMode
+        ? t("task_apply_ok", "备份并应用")
+        : t("task_edit_ok", "保存摘要");
+      els.confirmOk.classList.remove("is-armed");
+    };
+
+    dialog.onclose = () => {
+      dialog.onclose = null;
+      resetArmed();
+      els.confirmRatio?.removeEventListener("input", updateRatioHint);
+      els.confirmOk.classList.remove("is-danger");
+      const action = dialog.returnValue;
+      const summary = els.confirmTextarea.value;
+      const keepRatio = applyMode
+        ? Number(els.confirmRatio?.value) || 0
+        : defaultRatio;
+      const targetValue = els.confirmSelect?.value || targetKey;
+      const targetSep = targetValue.lastIndexOf("|");
+      const targetUmo =
+        targetSep >= 0 ? targetValue.slice(0, targetSep) : task?.umo || "";
+      const targetCid =
+        targetSep >= 0
+          ? targetValue.slice(targetSep + 1)
+          : task?.cid || "";
+      if (els.confirmSelect) {
+        els.confirmSelect.onchange = null;
+      }
+      if (els.confirmSave) {
+        els.confirmSave.hidden = true;
+        els.confirmSave.onclick = null;
+      }
+      if (els.confirmReset) {
+        els.confirmReset.hidden = true;
+        els.confirmReset.onclick = null;
+      }
+      resolve({
+        // “保存摘要”与“备份并应用”都算确认，由调用方区分。
+        confirmed: action === "confirm" || action === "save",
+        action,
+        summary,
+        keepRatio,
+        targetUmo,
+        targetCid,
+      });
+    };
+    els.confirmCancel.onclick = () => {
+      dialog.returnValue = "cancel";
+      dialog.close("cancel");
+    };
+    els.confirmOk.onclick = () => {
+      // “备份并应用”是破坏性操作：第一次点击只是进入待确认状态。
+      if (applyMode && !armed) {
+        armed = true;
+        els.confirmOk.textContent = t(
+          "task_apply_ok_again",
+          "再次点击确认应用",
+        );
+        els.confirmOk.classList.add("is-armed");
+        armTimer = setTimeout(resetArmed, 3000);
+        return;
+      }
+      resetArmed();
+      dialog.returnValue = "confirm";
+      dialog.close("confirm");
+    };
+    dialog.showModal();
+  });
+}
+
+async function saveTaskDraft(task, summary, keepRatio) {
+  const text = String(summary || "").trim();
+  if (!text) {
+    const message = t("summary_empty", "摘要不能为空");
+    setStatus(message, "error");
+    showNotice(t("op_failed_title", "操作失败"), message);
+    return false;
+  }
+  state.busy = true;
+  setStatus(t("task_saving", "正在保存摘要…"));
+  try {
+    const body = { task_id: task.id, summary: text };
+    if (keepRatio !== undefined && keepRatio !== null) {
+      body.keep_ratio = Number(keepRatio) || 0;
+    }
+    const response = await bridge.apiPost("compress-save", body);
+    if (response?.task) {
+      const index = state.tasks.findIndex((entry) => entry.id === task.id);
+      if (index >= 0) {
+        state.tasks[index] = response.task;
+      }
+      renderTasks();
+    }
+    setStatus(
+      t("task_saved", "摘要已保存到任务，之后可以继续应用"),
+      "ok",
+    );
+    return true;
+  } catch (error) {
+    const message = error?.message || String(error);
+    setStatus(message, "error");
+    showNotice(t("op_failed_title", "操作失败"), message);
+    return false;
+  } finally {
+    state.busy = false;
+    await loadTasks({ silent: true });
+  }
+}
+
+async function editTaskSummary(task) {
+  const result = await taskSummaryDialog(task, { mode: "edit" });
+  if (!result?.confirmed) {
+    return false;
+  }
+  return saveTaskDraft(task, result.summary);
+}
+
+async function applyTask(task) {
+  // 打开前刷新一次对话列表，确保总结期间新建的对话也能选为目标。
+  if (!state.loading) {
+    await load({ silent: true, force: true });
+  }
+  const result = await taskSummaryDialog(task, { mode: "apply" });
+  if (!result?.confirmed) {
+    return;
+  }
+  if (result.action === "save") {
+    // 只保存摘要与参数，不立即应用。
+    await saveTaskDraft(task, result.summary, result.keepRatio);
+    return;
+  }
+  const summary = String(result.summary || "").trim();
+  if (!summary) {
+    const message = t("summary_empty", "摘要不能为空");
+    setStatus(message, "error");
+    showNotice(t("op_failed_title", "操作失败"), message);
+    return;
+  }
+  state.busy = true;
+  setStatus(t("compress_applying", "正在清除聊天记录并写入摘要…"));
+  try {
+    const response = await bridge.apiPost("compress-apply", {
+      umo: task.umo,
+      cid: task.cid,
+      task_id: task.id,
+      summary,
+      keep_ratio: Number(result.keepRatio) || 0,
+      target_umo: result.targetUmo || task.umo,
+      target_cid: result.targetCid || task.cid,
+    });
+    state.startedTasks.delete(task.id);
+    setStatus(response?.message || t("compress_applied", "上下文已压缩"), "ok");
+    await load({ silent: true });
+  } catch (error) {
+    const message = error?.message || String(error);
+    setStatus(message, "error");
+    showNotice(t("op_failed_title", "操作失败"), message);
+  } finally {
+    state.busy = false;
+    await loadTasks({ silent: true });
+  }
+}
+
+async function handleTaskAction(action, taskId) {
+  const task = state.tasks.find((entry) => entry.id === taskId);
+  if (!task) {
+    return;
+  }
+  if (action === "edit") {
+    await editTaskSummary(task);
+    return;
+  }
+  if (action === "apply") {
+    await applyTask(task);
+    return;
+  }
+  if (action === "retry") {
+    await startCompressionTask(
+      { umo: task.umo, cid: task.cid, title: task.title },
+      null,
+      { skipConfirm: true },
+    );
+    return;
+  }
+  // 取消（原先的“忽略”）需要二次确认，取消/移除后任务与草稿一起丢弃。
+  const confirmed = await confirmTaskCancel(task);
+  if (!confirmed) {
+    return;
+  }
+  try {
+    const response = await bridge.apiPost("compress-cancel", {
+      task_id: task.id,
+    });
+    state.startedTasks.delete(task.id);
+    setStatus(
+      response?.task?.status === "cancelled"
+        ? t("task_cancel_done", "已取消压缩任务")
+        : t("task_removed_done", "已移除任务"),
+      "",
+    );
+    await loadTasks({ silent: true });
+  } catch (error) {
+    const message = error?.message || String(error);
+    setStatus(message, "error");
+  }
+}
+
+async function maybeOpenFinishedTask() {
+  if (!state.startedTasks.size || state.busy) {
+    return;
+  }
+  const dialog = els.confirmDialog;
+  if (!dialog || typeof dialog.showModal !== "function" || dialog.open) {
+    return;
+  }
+  const task = state.tasks.find(
+    (entry) => state.startedTasks.has(entry.id) && entry.status === "done",
+  );
+  if (!task) {
+    return;
+  }
+  state.startedTasks.delete(task.id);
+  await taskSummaryDialogAndApply(task);
+}
+
+async function taskSummaryDialogAndApply(task) {
+  // 任务完成后自动弹出“应用压缩”，用户可以先改摘要与保留比例。
+  await applyTask(task);
+}
+
+async function loadTasks(options = {}) {
+  if (!bridge || typeof bridge.apiGet !== "function") {
+    return;
+  }
+  try {
+    const payload = await bridge.apiGet("compress-tasks");
+    state.tasks = Array.isArray(payload?.tasks) ? payload.tasks : [];
+    state.tasksMeta = {
+      active: Number(payload?.active) || 0,
+    };
+    renderTasks();
+    await maybeOpenFinishedTask();
+  } catch (error) {
+    if (!options.silent) {
+      setStatus(
+        tFormat(
+          "tasks_load_failed",
+          "读取压缩任务失败：%s",
+          error?.message || String(error),
+        ),
+        "error",
+      );
+    }
+  }
+  scheduleTaskPoll();
 }
 
 function renderBotList() {
@@ -493,10 +1197,16 @@ function renderItem(item, index = 0) {
         ),
       )}"`;
 
-  return `<article class="session" data-key="${escapeHtml(
-    item.key,
-  )}" style="animation-delay: ${Math.min(index, 10) * 18}ms">
+  const picked = state.selected.has(item.key);
+  return `<article class="session" data-key="${escapeHtml(item.key)}">
   <div class="session-head">
+    <label class="session-pick" title="${escapeHtml(
+      t("select_conversation", "选择对话"),
+    )}">
+      <input type="checkbox" data-select-key="${escapeHtml(item.key)}"${
+        picked ? " checked" : ""
+      } />
+    </label>
     <div class="session-main">
       <div class="session-title-row">
         <span class="session-title" title="${escapeHtml(
@@ -524,6 +1234,9 @@ function renderItem(item, index = 0) {
       item.can_refresh ? "" : "is-muted"
     }"${refreshTitle}>${escapeHtml(
       t("action_refresh", "刷新提示词"),
+    )}</button>
+    <button type="button" data-action="compress">${escapeHtml(
+      t("action_compress", "压缩上下文"),
     )}</button>
     <button type="button" data-action="copy">${escapeHtml(
       t("action_copy", "备份对话"),
@@ -612,6 +1325,7 @@ function filteredItems() {
 }
 
 function renderList() {
+  updateBulkButton();
   const items = filteredItems();
   els.listCount.textContent = tFormat(
     "conversation_count",
@@ -619,12 +1333,42 @@ function renderList() {
     fmtNumber(items.length),
   );
 
+  const signature =
+    JSON.stringify(
+      items.map((item) => [
+        item.key,
+        item.title,
+        item.updated_at,
+        item.messages,
+        item.chars,
+        item.has_snapshot,
+        item.snapshot_chars,
+        item.can_refresh,
+        item.prompt_chars,
+        item.prompt_cached_at,
+        item.is_current,
+        item.is_backup,
+      ]),
+    ) + `|${state.groupBySession}|${[...state.expandedGroups].sort().join(",")}`;
+  if (signature === state.listSignature) {
+    return;
+  }
+  state.listSignature = signature;
+  const animate = !state.listAnimated;
+  state.listAnimated = true;
+  const finish = () => {
+    if (animate) {
+      applyEnterAnimation();
+    }
+  };
+
   if (!state.items.length) {
     els.list.innerHTML = `<div class="empty"><strong>${escapeHtml(
       t("empty", "暂无对话记录"),
     )}</strong>${escapeHtml(
       t("empty_hint", "AstrBot 产生对话后，这里会显示可以刷新提示词或备份的对话"),
     )}</div>`;
+    finish();
     return;
   }
 
@@ -632,6 +1376,7 @@ function renderList() {
     els.list.innerHTML = `<div class="empty"><strong>${escapeHtml(
       t("no_match", "没有匹配的对话"),
     )}</strong>${escapeHtml(t("no_match_hint", "换个关键词试试"))}</div>`;
+    finish();
     return;
   }
 
@@ -639,6 +1384,7 @@ function renderList() {
     els.list.innerHTML = items
       .map((item, index) => renderItem(item, index))
       .join("");
+    finish();
     return;
   }
 
@@ -694,6 +1440,29 @@ function renderList() {
 </section>`;
     })
     .join("");
+  finish();
+}
+
+function applyEnterAnimation() {
+  if (!els.list) {
+    return;
+  }
+  const cards = els.list.querySelectorAll(".session");
+  cards.forEach((card, index) => {
+    if (index >= 12) {
+      return;
+    }
+    card.style.animationDelay = `${index * 18}ms`;
+    card.classList.add("is-enter");
+    card.addEventListener(
+      "animationend",
+      () => {
+        card.classList.remove("is-enter");
+        card.style.animationDelay = "";
+      },
+      { once: true },
+    );
+  });
 }
 
 async function load(options = {}) {
@@ -804,7 +1573,28 @@ function showNotice(title, message) {
   els.confirmOk.textContent = t("confirm_ok_notice", "知道了");
   els.confirmOk.classList.remove("is-danger");
   els.confirmField.hidden = true;
+  if (els.confirmFieldHint) {
+    els.confirmFieldHint.hidden = true;
+    els.confirmFieldHint.textContent = "";
+    els.confirmFieldHint.removeAttribute("title");
+  }
   els.confirmTextarea.value = "";
+  els.confirmInputField.hidden = true;
+  els.confirmInput.value = "";
+  if (els.confirmSelectField) {
+    els.confirmSelectField.hidden = true;
+  }
+  if (els.confirmRatioField) {
+    els.confirmRatioField.hidden = true;
+  }
+  if (els.confirmSave) {
+    els.confirmSave.hidden = true;
+    els.confirmSave.onclick = null;
+  }
+  if (els.confirmReset) {
+    els.confirmReset.hidden = true;
+    els.confirmReset.onclick = null;
+  }
   dialog.returnValue = "";
   dialog.onclose = () => {
     dialog.onclose = null;
@@ -835,6 +1625,16 @@ async function confirmAction(action, item) {
             title,
           ),
       ok: t("confirm_ok_refresh", "确认刷新"),
+      danger: false,
+    },
+    compress: {
+      title: t("confirm_title_compress", "压缩上下文"),
+      message: tFormat(
+        "confirm_message_compress",
+        "将用配置的模型总结历史。总结后可以编辑摘要，确认清除时才会自动备份并替换聊天记录",
+        title,
+      ),
+      ok: t("confirm_ok_compress", "开始总结"),
       danger: false,
     },
     copy: {
@@ -954,6 +1754,11 @@ async function confirmAction(action, item) {
     els.confirmTextarea.value = config.textarea.value;
   } else {
     els.confirmField.hidden = true;
+    if (els.confirmFieldHint) {
+      els.confirmFieldHint.hidden = true;
+      els.confirmFieldHint.textContent = "";
+      els.confirmFieldHint.removeAttribute("title");
+    }
     els.confirmTextarea.value = "";
   }
   if (config.input) {
@@ -964,6 +1769,20 @@ async function confirmAction(action, item) {
   } else {
     els.confirmInputField.hidden = true;
     els.confirmInput.value = "";
+  }
+  if (els.confirmSelectField) {
+    els.confirmSelectField.hidden = true;
+  }
+  if (els.confirmRatioField) {
+    els.confirmRatioField.hidden = true;
+  }
+  if (els.confirmSave) {
+    els.confirmSave.hidden = true;
+    els.confirmSave.onclick = null;
+  }
+  if (els.confirmReset) {
+    els.confirmReset.hidden = true;
+    els.confirmReset.onclick = null;
   }
   dialog.returnValue = "";
 
@@ -1012,8 +1831,294 @@ async function confirmAction(action, item) {
   });
 }
 
+async function compressionParamsDialog(item, defaults) {
+  const dialog = els.confirmDialog;
+  const providers = Array.isArray(defaults?.providers)
+    ? defaults.providers
+    : [];
+  const base = {
+    providerId: String(defaults?.provider_id || ""),
+    prompt: String(defaults?.prompt || ""),
+  };
+  if (!dialog || typeof dialog.showModal !== "function") {
+    return { confirmed: true, ...base };
+  }
+
+  els.confirmTitle.textContent = t("params_title", "总结参数");
+  els.confirmMessage.textContent = t(
+    "params_message",
+    "压缩会直接把聊天记录和下面的提示词发送给所选模型，不经过人格或对话流程；保留最近上下文比例在应用压缩时设置",
+  );
+  els.confirmCancel.hidden = false;
+  els.confirmCancel.textContent = t("confirm_cancel", "取消");
+  els.confirmOk.textContent = t("params_ok", "开始总结");
+  els.confirmOk.classList.remove("is-danger");
+
+  els.confirmSelectField.hidden = false;
+  els.confirmSelectLabel.textContent = t("params_model_label", "总结用模型");
+  els.confirmSelect.innerHTML = [
+    `<option value="">${escapeHtml(
+      t("params_follow_model", "跟随当前会话模型"),
+    )}</option>`,
+    ...providers.map(
+      (provider) =>
+        `<option value="${escapeHtml(provider.id)}">${escapeHtml(
+          provider.name || provider.id,
+        )}</option>`,
+    ),
+  ].join("");
+  els.confirmSelect.value = base.providerId;
+
+  els.confirmField.hidden = false;
+  els.confirmFieldLabel.textContent = t("params_prompt_label", "压缩提示词");
+  els.confirmTextarea.value = base.prompt;
+  if (els.confirmFieldHint) {
+    const promptSource = String(defaults?.prompt_source || "default");
+    const botKeys = Array.isArray(defaults?.bot_keys)
+      ? defaults.bot_keys
+      : [];
+    els.confirmFieldHint.hidden = false;
+    if (promptSource === "bot") {
+      els.confirmFieldHint.textContent = t(
+        "params_prompt_source_bot",
+        "提示词来自该 bot 的配置文件",
+      );
+    } else if (promptSource === "plugin") {
+      els.confirmFieldHint.textContent = t(
+        "params_prompt_source_plugin",
+        "提示词来自插件配置（压缩来源为自定义）",
+      );
+    } else {
+      els.confirmFieldHint.textContent = t(
+        "params_prompt_source_default",
+        "配置文件里没有填写压缩提示词，当前使用内置默认",
+      );
+    }
+    if (botKeys.length) {
+      els.confirmFieldHint.title = botKeys.join(", ");
+    } else {
+      els.confirmFieldHint.removeAttribute("title");
+    }
+  }
+
+  els.confirmInputField.hidden = true;
+  els.confirmInput.value = "";
+
+  // 保留比例改为在“应用压缩”时设置，这里不再显示。
+  if (els.confirmRatioField) {
+    els.confirmRatioField.hidden = true;
+  }
+
+  const resetToDefaults = () => {
+    els.confirmSelect.value = base.providerId;
+    els.confirmTextarea.value = base.prompt;
+  };
+  if (els.confirmReset) {
+    els.confirmReset.hidden = false;
+    els.confirmReset.textContent = t("params_reset", "恢复配置文件默认参数");
+    els.confirmReset.onclick = resetToDefaults;
+  }
+  if (els.confirmSave) {
+    els.confirmSave.hidden = true;
+    els.confirmSave.onclick = null;
+  }
+  dialog.returnValue = "";
+
+  return new Promise((resolve) => {
+    dialog.onclose = () => {
+      dialog.onclose = null;
+      if (els.confirmReset) {
+        els.confirmReset.hidden = true;
+        els.confirmReset.onclick = null;
+      }
+      if (els.confirmFieldHint) {
+        els.confirmFieldHint.hidden = true;
+        els.confirmFieldHint.textContent = "";
+        els.confirmFieldHint.removeAttribute("title");
+      }
+      resolve({
+        confirmed: dialog.returnValue === "confirm",
+        providerId: els.confirmSelect.value || "",
+        prompt: els.confirmTextarea.value,
+      });
+    };
+    els.confirmCancel.onclick = () => {
+      dialog.returnValue = "cancel";
+      dialog.close("cancel");
+    };
+    els.confirmOk.onclick = () => {
+      dialog.returnValue = "confirm";
+      dialog.close("confirm");
+    };
+    dialog.showModal();
+  });
+}
+
+function updateBulkButton() {
+  if (!els.bulkSummarize) {
+    return;
+  }
+  const count = state.selected.size;
+  els.bulkSummarize.hidden = count === 0;
+  els.bulkSummarize.disabled = count === 0;
+  els.bulkSummarize.textContent = tFormat(
+    "merge_compress",
+    "合并压缩（%s）",
+    fmtNumber(count),
+  );
+}
+
+async function mergeCompress() {
+  if (state.busy) {
+    return;
+  }
+  const items = state.items.filter((item) => state.selected.has(item.key));
+  if (items.length < 2) {
+    setStatus(
+      t("merge_select_hint", "至少选择两个对话才能合并压缩"),
+      "error",
+    );
+    return;
+  }
+  let defaults = null;
+  try {
+    defaults = await bridge.apiPost("compress-options", { umo: items[0].umo });
+  } catch (error) {
+    const message = error?.message || String(error);
+    setStatus(message, "error");
+    showNotice(t("op_failed_title", "操作失败"), message);
+    return;
+  }
+  const params = await compressionParamsDialog(items[0], defaults || {});
+  if (!params?.confirmed) {
+    return;
+  }
+  state.busy = true;
+  setStatus(t("merge_summarizing", "正在创建合并压缩任务…"));
+  try {
+    const response = await bridge.apiPost("compress-merge", {
+      sources: items.map((item) => ({ umo: item.umo, cid: item.cid })),
+      provider_id: params.providerId ?? "",
+      prompt: params.prompt ?? "",
+    });
+    const task = response?.task;
+    if (task?.id) {
+      // 合并任务完成后自动弹出应用对话框，方便选择投递目标。
+      state.startedTasks.add(task.id);
+    }
+    setStatus(
+      t(
+        "merge_created",
+        "已创建合并压缩任务，完成后可在“进行中的任务”里应用",
+      ),
+      "ok",
+    );
+    await loadTasks({ silent: true });
+  } catch (error) {
+    const message = error?.message || String(error);
+    setStatus(message, "error");
+    showNotice(t("op_failed_title", "操作失败"), message);
+  } finally {
+    state.busy = false;
+  }
+}
+
+async function startCompressionTask(item, button, options = {}) {
+  if (!options.skipConfirm) {
+    const confirmation = await confirmAction("compress", item);
+    if (!confirmation?.confirmed || state.busy) {
+      return;
+    }
+  }
+  if (state.busy) {
+    return;
+  }
+
+  let params = options.params;
+  if (!params) {
+    let defaults = null;
+    try {
+      defaults = await bridge.apiPost("compress-options", { umo: item.umo });
+    } catch (error) {
+      const message = error?.message || String(error);
+      setStatus(message, "error");
+      showNotice(t("op_failed_title", "操作失败"), message);
+      return;
+    }
+    const result = await compressionParamsDialog(item, defaults || {});
+    if (!result?.confirmed) {
+      return;
+    }
+    params = result;
+  }
+
+  state.busy = true;
+  const label = button?.textContent || "";
+  button?.classList.add("is-loading");
+  if (button) {
+    button.disabled = true;
+  }
+  setStatus(t("compress_starting", "已提交压缩任务，正在后台总结…"));
+
+  try {
+    const body = {
+      umo: item.umo,
+      cid: item.cid,
+      provider_id: params.providerId ?? "",
+      prompt: params.prompt ?? "",
+    };
+    // 保留比例在“应用压缩”时设置；这里不传，让后端使用配置默认值拆分。
+    if (params.keepRatio !== undefined && params.keepRatio !== null) {
+      body.keep_ratio = Number(params.keepRatio) || 0;
+    }
+    const response = await bridge.apiPost("compress-start", body);
+    const task = response?.task;
+    if (task?.id) {
+      // 本页面发起的任务完成后自动弹出摘要编辑框。
+      state.startedTasks.add(task.id);
+      setStatus(
+        response?.reused
+          ? t(
+              "compress_reused",
+              "该对话已有正在进行的压缩任务，可在“进行中的任务”里查看",
+            )
+          : t(
+              "compress_started",
+              "已在后台开始总结，可随时刷新页面；在“进行中的任务”里随时继续",
+            ),
+        "",
+      );
+    } else {
+      setStatus(
+        t("compress_started", "已在后台开始总结，可随时在“进行中的任务”里继续"),
+        "",
+      );
+    }
+    await loadTasks({ silent: true });
+  } catch (error) {
+    const message = error?.message || String(error);
+    setStatus(message, "error");
+    showNotice(t("op_failed_title", "操作失败"), message);
+  } finally {
+    state.busy = false;
+    button?.classList.remove("is-loading");
+    if (button) {
+      button.disabled = false;
+      button.textContent = label;
+    }
+  }
+}
+
+async function runCompression(item, button) {
+  await startCompressionTask(item, button);
+}
+
 async function runAction(action, item, button) {
   if (state.busy) {
+    return;
+  }
+  if (action === "compress") {
+    await runCompression(item, button);
     return;
   }
   if (action === "refresh" && !item.can_refresh) {
@@ -1168,6 +2273,23 @@ function bindEvents() {
     persistPreferences();
   });
 
+  els.bulkSummarize?.addEventListener("click", () => {
+    mergeCompress();
+  });
+
+  els.list.addEventListener("change", (event) => {
+    const box = event.target.closest("input[data-select-key]");
+    if (!box) {
+      return;
+    }
+    if (box.checked) {
+      state.selected.add(box.dataset.selectKey);
+    } else {
+      state.selected.delete(box.dataset.selectKey);
+    }
+    updateBulkButton();
+  });
+
   els.list.addEventListener("click", async (event) => {
     const idButton = event.target.closest("button[data-copy-cid]");
     if (idButton) {
@@ -1232,6 +2354,26 @@ function bindEvents() {
     }
     runAction(button.dataset.action, item, button);
   });
+
+  els.taskList?.addEventListener("click", async (event) => {
+    const button = event.target.closest("button[data-task-action]");
+    if (!button || button.disabled) {
+      return;
+    }
+    const card = button.closest(".task");
+    const taskId = card?.dataset.taskId;
+    if (!taskId) {
+      return;
+    }
+    button.disabled = true;
+    button.classList.add("is-loading");
+    try {
+      await handleTaskAction(button.dataset.taskAction, taskId);
+    } finally {
+      button.classList.remove("is-loading");
+      button.disabled = false;
+    }
+  });
 }
 
 async function init() {
@@ -1274,10 +2416,12 @@ async function init() {
       renderTypeButtons();
       renderStats();
       renderList();
+      renderTasks();
     });
   }
 
   await load();
+  await loadTasks({ silent: true });
 }
 
 init();
